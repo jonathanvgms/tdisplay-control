@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>T-Display control</title>
+<style>
+  :root { color-scheme: dark; --a: #00c8ff; }
+  body { font: 16px system-ui, sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; max-width: 520px; margin-inline: auto; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  button { font: inherit; padding: 12px; border-radius: 10px; border: 1px solid #333; background: #222; color: #eee; }
+  button.on { border-color: var(--a); color: var(--a); }
+  #connect { width: 100%; background: var(--a); color: #000; border: 0; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+  section { margin-top: 18px; }
+  label { display: block; margin: 10px 0 4px; color: #aaa; font-size: 14px; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 110px; font: inherit; background: #1b1b1b; color: #eee; border: 1px solid #333; border-radius: 10px; padding: 10px; }
+  input[type=range] { width: 100%; }
+  #log { font: 12px ui-monospace, monospace; color: #8a8; white-space: pre-wrap; max-height: 120px; overflow: auto; margin-top: 16px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  [disabled] { opacity: .4; }
+</style>
+</head>
+<body>
+<h1>T-Display-S3</h1>
+<button id="connect">Conectar por Bluetooth</button>
+<div id="ui">
+  <div class="grid" id="anims"></div>
+  <section>
+    <label>Texto / prompter</label>
+    <textarea id="text" placeholder="Escribí lo que querés mostrar"></textarea>
+    <button id="sendText" style="width:100%;margin-top:8px">Mostrar texto</button>
+  </section>
+  <section>
+    <label>Velocidad</label><input type="range" id="speed" min="1" max="10" value="5">
+    <label>Brillo</label><input type="range" id="bright" min="10" max="255" value="200">
+    <label>Color</label><div class="row"><input type="color" id="color" value="#00c8ff"></div>
+  </section>
+</div>
+<div id="log"></div>
+<script>
+const NUS = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+const TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+const ANIMS = { plasma: "Plasma", stars: "Estrellas", matrix: "Lluvia", rings: "Anillos", bounce: "Pelotas", clock: "Reloj" };
+let rx = null, queue = Promise.resolve();
+const $ = (id) => document.getElementById(id);
+const log = (s) => { $("log").textContent = (s + "\n" + $("log").textContent).slice(0, 2000); };
+
+function send(line) {
+  if (!rx) return log("sin conexión");
+  const data = new TextEncoder().encode(line + "\n");
+  queue = queue.then(async () => {
+    for (let i = 0; i < data.length; i += 180) await rx.writeValue(data.slice(i, i + 180));
+  }).catch((e) => log("error: " + e.message));
+}
+
+for (const [id, name] of Object.entries(ANIMS)) {
+  const b = document.createElement("button");
+  b.textContent = name;
+  b.onclick = () => { send("anim " + id); document.querySelectorAll("#anims button").forEach((x) => x.classList.toggle("on", x === b)); };
+  $("anims").append(b);
+}
+$("sendText").onclick = () => send("text " + $("text").value.replace(/\n/g, "\\n"));
+$("speed").onchange = (e) => send("speed " + e.target.value);
+$("bright").onchange = (e) => send("bright " + e.target.value);
+$("color").onchange = (e) => { send("color " + e.target.value.slice(1)); document.documentElement.style.setProperty("--a", e.target.value); };
+
+$("connect").onclick = async () => {
+  if (!navigator.bluetooth) return log("Este navegador no tiene Web Bluetooth (Android: Chrome. iPhone: app Bluefy).");
+  try {
+    const dev = await navigator.bluetooth.requestDevice({ filters: [{ services: [NUS] }] });
+    dev.addEventListener("gattserverdisconnected", () => { rx = null; $("connect").textContent = "Reconectar"; log("desconectado"); });
+    const svc = await (await dev.gatt.connect()).getPrimaryService(NUS);
+    rx = await svc.getCharacteristic(RX);
+    const tx = await svc.getCharacteristic(TX);
+    let buf = "";
+    tx.addEventListener("characteristicvaluechanged", (e) => {
+      buf += new TextDecoder().decode(e.target.value);
+      let i; while ((i = buf.indexOf("\n")) >= 0) { log(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    });
+    await tx.startNotifications();
+    $("connect").textContent = "Conectado: " + dev.name;
+    send("status");
+  } catch (e) { log("error: " + e.message); }
+};
+</script>
+</body>
+</html>
